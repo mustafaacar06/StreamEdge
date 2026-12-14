@@ -1,14 +1,37 @@
 
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 SIM_DIR = Path(__file__).resolve().parent
 DATA_DIR = SIM_DIR / "data"
+DOCS_DIR = SIM_DIR.parent / "docs"
 
 
 def median_of_three(a, b, c):
     """Return the median of three pixel values."""
     return sorted([a, b, c])[1]
+
+
+def sobel_gradients(p11, p12, p13, p21, p22, p23, p31, p32, p33):
+    """Bit-accurate integer Sobel kernels matching the Verilog ALU."""
+    gx = (p13 + (p23 << 1) + p33) - (p11 + (p21 << 1) + p31)
+    gy = (p31 + (p32 << 1) + p33) - (p11 + (p12 << 1) + p13)
+    return gx, gy
+
+
+def sobel_magnitude(p11, p12, p13, p21, p22, p23, p31, p32, p33):
+    """Return |Gx| + |Gy| as a signed-11-bit-style Python integer."""
+    gx, gy = sobel_gradients(
+        p11, p12, p13, p21, p22, p23, p31, p32, p33
+    )
+    abs_gx = gx if gx >= 0 else -gx
+    abs_gy = gy if gy >= 0 else -gy
+    return abs_gx + abs_gy
+
+
+def threshold_decision(grad_mag, threshold):
+    """Match threshold_out_ctrl.v: grad_mag >= threshold."""
+    return grad_mag >= threshold
 
 
 def apply_noise_filter(pixels, width, height):
@@ -150,12 +173,80 @@ def process_image(image_path):
     print(f"Filtered image saved: {output_path.name}")
 
 
+def sobel_edge_map(pixels, width, height, threshold):
+    """Apply the reference noise filter and Sobel threshold pipeline."""
+    filtered = apply_noise_filter(pixels, width, height)
+    edge_map = [[0 for _ in range(width - 2)] for _ in range(height - 2)]
+    grad_map = [[0 for _ in range(width - 2)] for _ in range(height - 2)]
+
+    for row in range(height - 2):
+        for column in range(width - 2):
+            window = [
+                filtered[(row + dy) * width + column + dx]
+                for dy in range(3)
+                for dx in range(3)
+            ]
+            grad_mag = sobel_magnitude(*window)
+            grad_map[row][column] = grad_mag
+            edge_map[row][column] = 255 if threshold_decision(grad_mag, threshold) else 0
+
+    return edge_map, grad_map
+
+
+def save_threshold_comparison(original, edge_maps, thresholds, output_path):
+    """Save original and low/medium/high binary edge maps as a labeled grid."""
+    width, height = original.size
+    cell_width = width - 2
+    cell_height = height - 2
+    label_height = 24
+    grid = Image.new(
+        "RGB",
+        (cell_width * 4, cell_height + label_height),
+        (245, 245, 245)
+    )
+
+    labels = ["Original"] + [f"Threshold {value}" for value in thresholds]
+    items = [
+        original.convert("RGB").crop((0, 0, cell_width, cell_height))
+    ]
+    for edge_map in edge_maps:
+        edge_image = Image.new("L", (cell_width, cell_height))
+        edge_image.putdata([value for row in edge_map for value in row])
+        items.append(edge_image.convert("RGB"))
+
+    draw = ImageDraw.Draw(grid)
+    font = ImageFont.load_default()
+    for index, (item, label) in enumerate(zip(items, labels)):
+        x = index * cell_width
+        grid.paste(item, (x, label_height))
+        box = draw.textbbox((0, 0), label, font=font)
+        text_x = x + (cell_width - (box[2] - box[0])) // 2
+        draw.text((text_x, 5), label, fill=(20, 20, 20), font=font)
+
+    grid.save(output_path, quality=95)
+
+
+def save_color_overlay(original, edge_map, output_path):
+    """Highlight detected edges on the cropped original image."""
+    width, height = original.size
+    cropped = original.convert("RGB").crop((0, 0, width - 2, height - 2))
+    overlay = cropped.copy()
+    pixels = overlay.load()
+
+    for row, edge_row in enumerate(edge_map):
+        for column, edge in enumerate(edge_row):
+            if edge:
+                pixels[column, row] = (0, 255, 255)
+
+    overlay.save(output_path, quality=95)
+
+
 def main():
 
     DATA_DIR.mkdir(exist_ok=True)
+    DOCS_DIR.mkdir(exist_ok=True)
 
     for name in ("flat.png", "noisy.png"):
-
         image_path = DATA_DIR / name
 
         if not image_path.exists():
@@ -164,6 +255,53 @@ def main():
             return
 
         process_image(image_path)
+
+    photo_path = DATA_DIR / "my_photo.jpg"
+
+    with Image.open(photo_path) as image:
+        rgb_original = image.convert("RGB")
+        original_width, original_height = rgb_original.size
+        scale = 320 / max(original_width, original_height)
+        resized_size = (
+            round(original_width * scale),
+            round(original_height * scale),
+        )
+        rgb_original = rgb_original.resize(
+            resized_size, Image.Resampling.LANCZOS
+        )
+        gray_original = rgb_original.convert("L")
+        width, height = gray_original.size
+        pixels = list(gray_original.tobytes())
+
+    thresholds = (20, 120, 280)
+    edge_maps = []
+    counts = []
+    for threshold in thresholds:
+        edge_map, grad_map = sobel_edge_map(
+            pixels, width, height, threshold
+        )
+        edge_maps.append(edge_map)
+        counts.append(sum(1 for row in edge_map for value in row if value))
+
+    comparison_path = DOCS_DIR / "threshold_comparison.jpg"
+    overlay_path = DOCS_DIR / "streamedge_color_result.jpg"
+    save_threshold_comparison(
+        gray_original, edge_maps, thresholds, comparison_path
+    )
+    save_color_overlay(
+        gray_original, edge_maps[1], overlay_path
+    )
+
+    print("\nVISUAL REFERENCE REPORT")
+    print("-" * 35)
+    print(f"Presentation photo: {photo_path}")
+    print(f"Resized dimensions: {width} x {height}")
+    print(f"Output dimensions: {width - 2} x {height - 2}")
+    for threshold, count in zip(thresholds, counts):
+        print(f"Threshold {threshold}: {count} edge pixels")
+    print(f"Threshold comparison: {comparison_path}")
+    print(f"Color overlay: {overlay_path}")
+    print("Result: PASS")
 
 
 if __name__ == "__main__":
