@@ -17,11 +17,9 @@ Computes Sobel edge gradient magnitude from a 3x3 grayscale pixel window (`p11`�
 | :---: | :---: |
 | ![Input Highway Frame](docs/images/input_highway.png) | ![StreamEdge Color Edge Output](docs/images/streamedge_color_result.jpg) |
 
-| Test Sample (`test.jpg`) | Threshold Comparison (`threshold_comparison.jpg`) |
-| :---: | :---: |
-| ![Test Sample Frame](docs/images/test.jpg) | ![Threshold Comparison](docs/images/threshold_comparison.jpg) |
+### Threshold Comparison (`threshold_comparison.jpg`)
 
-*Visual results illustrating input frames, color edge overlay output from Sobel gradient magnitudes, and threshold comparison views.*
+![Threshold Comparison](docs/images/threshold_comparison.jpg)
 
 ## Port Interface
 
@@ -42,7 +40,6 @@ StreamEdge/
 │   └── images/
 │       ├── input_highway.png
 │       ├── streamedge_color_result.jpg
-│       ├── test.jpg
 │       └── threshold_comparison.jpg
 ├── rtl/
 │   └── sobel_alu_pipelined.v
